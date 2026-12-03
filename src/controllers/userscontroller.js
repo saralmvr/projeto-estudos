@@ -8,7 +8,6 @@ const JWT_SECRET = require("../config/jwt");
 const { enviarEmailRecuperacao } = require("../config/mailer");
 const crypto = require("crypto");
 
-
 // campos publicos
 const publicFields = [
   "id",
@@ -27,6 +26,7 @@ const formatUserResponse = (user) => {
     name: json.name,
     email: json.email,
     provider: json.provider,
+    setup_completed: json.setup_completed,
     created_at: json.created_at,
     updated_at: json.updated_at,
   };
@@ -264,6 +264,29 @@ class UserController {
       return res
         .status(500)
         .json({ error: "Erro interno ao processar recuperação de senha." });
+    }
+  }
+  async concluirSetup(req, res) {
+    try {
+      const user = await User.findByPk(req.userId);
+
+      if (!user) {
+        return res.status(404).json({
+          error: "Usuário não encontrado.",
+        });
+      }
+
+      user.setup_completed = true;
+      await user.save();
+
+      return res.json({
+        message: "Setup concluído!",
+        setup_completed: user.setup_completed,
+      });
+    } catch (error) {
+      return res.status(500).json({
+        error: "Erro ao concluir setup.",
+      });
     }
   }
 }

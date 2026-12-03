@@ -34,6 +34,11 @@ module.exports = {
         type: Sequelize.DATE,
         allowNull: false,
       },
+      setup_completed: {
+        type: Sequelize.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
     });
   },
   down: (queryInterface, Sequelize) => {

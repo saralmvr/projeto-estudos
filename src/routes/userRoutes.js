@@ -9,6 +9,7 @@ routes.post("/users", UserController.store);
 routes.post("/login", UserController.login);
 
 routes.use(authMiddleware);
+routes.patch("/users/setup/concluir", UserController.concluirSetup);
 routes.get("/users", UserController.index);
 routes.get("/users/:id", UserController.show);
 routes.put("/users/:id", UserController.update);
