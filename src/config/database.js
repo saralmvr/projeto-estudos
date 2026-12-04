@@ -1,9 +1,11 @@
 module.exports = {
-  dialect: "postgres",
-  host: "localhost",
-  username: "postgres",
-  password: "1234",
-  database: "ESTUDOS",
+  dialect: process.env.DB_DIALECT || "postgres",
+  host: process.env.DB_HOST || "localhost",
+  port: process.env.DB_PORT || 5432,
+  username: process.env.DB_USER || "postgres",
+  password: process.env.DB_PASS,
+  database: process.env.DB_NAME || "ESTUDOS",
+
   define: {
     timestamps: true,
     underscored: true,

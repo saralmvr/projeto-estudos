@@ -1,4 +1,4 @@
-const Timer = require("../models/timer");
+const Timer = require("../models/Timer");
 
 async function index(req, res) {
   try {

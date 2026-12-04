@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 
-const timersController = require("../controllers/timerscontroller");
+const timersController = require("../controllers/timersController");
 
 router.get("/timers", timersController.index);
 router.get("/timers/:id", timersController.show);

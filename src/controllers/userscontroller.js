@@ -1,55 +1,103 @@
 const Yup = require("yup");
 const { Op } = require("sequelize");
-const User = require("../models/user");
 const jwt = require("jsonwebtoken");
-
-const JWT_SECRET = require("../config/jwt");
-
-const { enviarEmailRecuperacao } = require("../config/mailer");
 const crypto = require("crypto");
 
-// campos publicos
+const User = require("../models/user");
+const JWT_SECRET = require("../config/jwt");
+const { enviarEmailRecuperacao } = require("../config/mailer");
+
+// ==========================================
+// CONFIGURAÇÕES
+// ==========================================
+
 const publicFields = [
   "id",
   "name",
   "email",
   "provider",
+  "setup_completed",
   "created_at",
   "updated_at",
 ];
 
-// função auxiliar, formata o ID e retorna apenas os campos públicos (excluindo a senha)
+// ==========================================
+// FUNÇÕES AUXILIARES
+// ==========================================
+
+// Formata os dados públicos do usuário
 const formatUserResponse = (user) => {
-  const json = user.toJSON ? user.toJSON() : user;
+  const data = user.toJSON ? user.toJSON() : user;
+
   return {
-    id: String(json.id).padStart(3, "0"),
-    name: json.name,
-    email: json.email,
-    provider: json.provider,
-    setup_completed: json.setup_completed,
-    created_at: json.created_at,
-    updated_at: json.updated_at,
+    id: String(data.id).padStart(3, "0"),
+    name: data.name,
+    email: data.email,
+    provider: data.provider,
+    setup_completed: data.setup_completed,
+    created_at: data.created_at,
+    updated_at: data.updated_at,
   };
 };
 
+// Retorna erro de validação
+const validationError = (res, error) => {
+  return res.status(400).json({
+    error: "Falha na validação.",
+    messages: error.errors,
+  });
+};
+
+// ==========================================
+// CONTROLLER DE USUÁRIOS
+// ==========================================
+
 class UserController {
+  // ----------------------------------------
+  // LISTAR USUÁRIOS
+  // ----------------------------------------
+
   async index(req, res) {
-    const users = await User.findAll({ attributes: publicFields });
-    const formattedUsers = users.map(formatUserResponse);
-    return res.json(formattedUsers);
+    try {
+      const users = await User.findAll({
+        attributes: publicFields,
+      });
+
+      return res.json(users.map(formatUserResponse));
+    } catch (error) {
+      return res.status(500).json({
+        error: "Erro ao buscar usuários.",
+      });
+    }
   }
+
+  // ----------------------------------------
+  // BUSCAR USUÁRIO POR ID
+  // ----------------------------------------
 
   async show(req, res) {
-    const user = await User.findByPk(req.params.id, {
-      attributes: publicFields,
-    });
+    try {
+      const user = await User.findByPk(req.params.id, {
+        attributes: publicFields,
+      });
 
-    if (!user) {
-      return res.status(404).json({ error: "Usuário não encontrado." });
+      if (!user) {
+        return res.status(404).json({
+          error: "Usuário não encontrado.",
+        });
+      }
+
+      return res.json(formatUserResponse(user));
+    } catch (error) {
+      return res.status(500).json({
+        error: "Erro ao buscar usuário.",
+      });
     }
-
-    return res.json(formatUserResponse(user));
   }
+
+  // ----------------------------------------
+  // CADASTRAR USUÁRIO
+  // ----------------------------------------
 
   async store(req, res) {
     const schema = Yup.object().shape({
@@ -63,209 +111,314 @@ class UserController {
       password: Yup.string()
         .required("A senha é obrigatória.")
         .min(6, "A senha deve ter pelo menos 6 caracteres.")
-        .matches(/[A-Z]/, "A senha deve conter pelo menos uma letra maiúscula.")
-        .matches(/[a-z]/, "A senha deve conter pelo menos uma letra minúscula.")
-        .matches(/[0-9]/, "A senha deve conter pelo menos um número."),
+        .matches(/[A-Z]/, "A senha precisa de uma letra maiúscula.")
+        .matches(/[a-z]/, "A senha precisa de uma letra minúscula.")
+        .matches(/[0-9]/, "A senha precisa de um número."),
 
       provider: Yup.boolean().default(false),
     });
 
-    let validatedData;
+    let data;
 
     try {
-      validatedData = await schema.validate(req.body, {
+      data = await schema.validate(req.body, {
         abortEarly: false,
         stripUnknown: true,
       });
-    } catch (err) {
-      return res.status(400).json({
-        error: "Falha na validação.",
-        messages: err.errors,
-      });
-    }
-
-    // Verifica se o nome ou e-mail já existem
-    const userExists = await User.findOne({
-      where: {
-        [Op.or]: [{ name: validatedData.name }, { email: validatedData.email }],
-      },
-    });
-
-    if (userExists) {
-      if (userExists.email === validatedData.email) {
-        return res.status(400).json({
-          error: "E-mail já cadastrado.",
-        });
-      }
-
-      if (userExists.name === validatedData.name) {
-        return res.status(400).json({
-          error: "Nome já cadastrado.",
-        });
-      }
+    } catch (error) {
+      return validationError(res, error);
     }
 
     try {
-      const user = await User.create(validatedData);
+      // Verifica duplicidade de nome e e-mail
+      const existingUser = await User.findOne({
+        where: {
+          [Op.or]: [{ name: data.name }, { email: data.email }],
+        },
+      });
+
+      if (existingUser) {
+        if (existingUser.email === data.email) {
+          return res.status(400).json({
+            error: "E-mail já cadastrado.",
+          });
+        }
+
+        if (existingUser.name === data.name) {
+          return res.status(400).json({
+            error: "Nome já cadastrado.",
+          });
+        }
+      }
+
+      const user = await User.create(data);
 
       return res.status(201).json(formatUserResponse(user));
     } catch (error) {
+      console.error("Erro no cadastro:", error);
+
       return res.status(500).json({
-        error: "Erro ao criar usuário.",
-        details: error.message,
+        error: "Erro ao cadastrar usuário.",
       });
     }
   }
-  // método de login para a autenticação via jwt
+
+  // ----------------------------------------
+  // LOGIN
+  // ----------------------------------------
+
   async login(req, res) {
+    // Aceita login, email ou name
+    const body = req.body || {};
+
+    const loginValue = body.login || body.email || body.name;
+
     const schema = Yup.object().shape({
       login: Yup.string().trim().required("Informe seu nome ou e-mail."),
 
       password: Yup.string().required("A senha é obrigatória."),
     });
 
+    let data;
+
     try {
-      await schema.validate(req.body, { abortEarly: false });
-    } catch (err) {
-      return res.status(400).json({
-        error: "Falha na validação.",
-        messages: err.errors,
-      });
+      data = await schema.validate(
+        {
+          login: loginValue,
+          password: body.password,
+        },
+        {
+          abortEarly: false,
+        },
+      );
+    } catch (error) {
+      return validationError(res, error);
     }
 
-    const { login, password } = req.body;
+    try {
+      // Procura pelo nome ou e-mail
+      const user = await User.findOne({
+        where: {
+          [Op.or]: [{ email: data.login }, { name: data.login }],
+        },
+      });
 
-    const user = await User.findOne({
-      where: {
-        [Op.or]: [{ email: login }, { name: login }],
-      },
-    });
+      // Verifica usuário e senha
+      if (!user || !(await user.checkPassword(data.password))) {
+        return res.status(401).json({
+          error: "Nome, e-mail ou senha inválidos.",
+        });
+      }
 
-    if (!user || !(await user.checkPassword(password))) {
-      return res.status(401).json({
-        error: "Nome, e-mail ou senha inválidos.",
+      // Gera token JWT
+      const token = jwt.sign({ id: user.id }, JWT_SECRET, { expiresIn: "1d" });
+
+      return res.json({
+        user: formatUserResponse(user),
+        token,
+      });
+    } catch (error) {
+      console.error("Erro no login:", error);
+
+      return res.status(500).json({
+        error: "Erro ao realizar login.",
       });
     }
-
-    const token = jwt.sign({ id: user.id }, JWT_SECRET, {
-      expiresIn: "1d",
-    });
-
-    return res.json({
-      user: formatUserResponse(user),
-      token,
-    });
   }
+
+  // ----------------------------------------
+  // ATUALIZAR USUÁRIO
+  // ----------------------------------------
+
   async update(req, res) {
     const schema = Yup.object().shape({
-      name: Yup.string().trim(),
-      email: Yup.string().trim().email("E-mail inválido."),
-      oldPassword: Yup.string().min(6),
+      name: Yup.string().trim().notRequired(),
+
+      email: Yup.string().trim().email("E-mail inválido.").notRequired(),
+
+      oldPassword: Yup.string().notRequired(),
+
       password: Yup.string()
+        .notRequired()
         .min(6, "A senha deve ter no mínimo 6 caracteres.")
-        .when("oldPassword", (oldPassword, field) =>
-          oldPassword ? field.required("Informe a nova senha.") : field,
-        ),
-      confirmPassword: Yup.string().when("password", (password, field) =>
-        password
-          ? field
-              .required("Confirme a nova senha.")
-              .oneOf([Yup.ref("password")], "As senhas não conferem.")
-          : field,
-      ),
+        .matches(/[A-Z]/, "A senha precisa de uma letra maiúscula.")
+        .matches(/[a-z]/, "A senha precisa de uma letra minúscula.")
+        .matches(/[0-9]/, "A senha precisa de um número."),
+
+      confirmPassword: Yup.string().notRequired(),
     });
+
+    let data;
 
     try {
-      await schema.validate(req.body, { abortEarly: false });
-    } catch (err) {
-      return res
-        .status(400)
-        .json({ error: "Falha na validação.", messages: err.errors });
+      data = await schema.validate(req.body, {
+        abortEarly: false,
+        stripUnknown: true,
+      });
+    } catch (error) {
+      return validationError(res, error);
     }
 
-    const user = await User.findByPk(req.params.id);
+    try {
+      const user = await User.findByPk(req.params.id);
 
-    if (!user) {
-      return res.status(404).json({ error: "Usuário não encontrado." });
-    }
-
-    const { name, email, oldPassword } = req.body;
-
-    const userExists = await User.findOne({
-      where: {
-        [Op.or]: [
-          ...(name && name !== user.name ? [{ name }] : []),
-          ...(email && email !== user.email ? [{ email }] : []),
-        ],
-        id: {
-          [Op.ne]: user.id,
-        },
-      },
-    });
-
-    if (userExists) {
-      if (userExists.email === email) {
-        return res.status(400).json({ error: "E-mail já cadastrado." });
+      if (!user) {
+        return res.status(404).json({
+          error: "Usuário não encontrado.",
+        });
       }
 
-      if (userExists.name === name) {
-        return res.status(400).json({ error: "Nome já cadastrado." });
+      // Verifica se a senha atual foi informada
+      if (data.password && !data.oldPassword) {
+        return res.status(400).json({
+          error: "Informe sua senha atual.",
+        });
       }
+
+      // Confere a senha atual
+      if (data.oldPassword) {
+        const passwordIsValid = await user.checkPassword(data.oldPassword);
+
+        if (!passwordIsValid) {
+          return res.status(401).json({
+            error: "Senha atual incorreta.",
+          });
+        }
+      }
+
+      // Confirma a nova senha
+      if (data.password !== data.confirmPassword && data.password) {
+        return res.status(400).json({
+          error: "As senhas não conferem.",
+        });
+      }
+
+      // Verifica duplicidade de nome e e-mail
+      const conditions = [];
+
+      if (data.name && data.name !== user.name) {
+        conditions.push({ name: data.name });
+      }
+
+      if (data.email && data.email !== user.email) {
+        conditions.push({ email: data.email });
+      }
+
+      if (conditions.length > 0) {
+        const existingUser = await User.findOne({
+          where: {
+            [Op.or]: conditions,
+            id: {
+              [Op.ne]: user.id,
+            },
+          },
+        });
+
+        if (existingUser) {
+          return res.status(400).json({
+            error: "Nome ou e-mail já cadastrado.",
+          });
+        }
+      }
+
+      // Atualiza somente os campos permitidos
+      const updateData = {};
+
+      if (data.name) updateData.name = data.name;
+      if (data.email) updateData.email = data.email;
+      if (data.password) updateData.password = data.password;
+
+      await user.update(updateData);
+
+      return res.json(formatUserResponse(user));
+    } catch (error) {
+      console.error("Erro ao atualizar usuário:", error);
+
+      return res.status(500).json({
+        error: "Erro ao atualizar usuário.",
+      });
     }
-
-    if (oldPassword && !(await user.checkPassword(oldPassword))) {
-      return res.status(401).json({ error: "Senha atual incorreta." });
-    }
-
-    await user.update(req.body);
-
-    return res.json(formatUserResponse(user));
   }
+
+  // ----------------------------------------
+  // EXCLUIR USUÁRIO
+  // ----------------------------------------
 
   async delete(req, res) {
-    const user = await User.findByPk(req.params.id);
+    try {
+      const user = await User.findByPk(req.params.id);
 
-    if (!user) {
-      return res.status(404).json({ error: "Usuário não encontrado." });
+      if (!user) {
+        return res.status(404).json({
+          error: "Usuário não encontrado.",
+        });
+      }
+
+      await user.destroy();
+
+      return res.status(204).send();
+    } catch (error) {
+      return res.status(500).json({
+        error: "Erro ao excluir usuário.",
+      });
     }
-
-    await user.destroy();
-
-    return res.status(204).send();
   }
+
+  // ----------------------------------------
+  // ESQUECI MINHA SENHA
+  // ----------------------------------------
 
   async esqueciSenha(req, res) {
     try {
       const { email } = req.body;
 
-      const user = await User.findOne({ where: { email } });
-      if (!user) {
-        return res.status(404).json({ error: "Usuário não encontrado." });
+      if (!email) {
+        return res.status(400).json({
+          error: "Informe seu e-mail.",
+        });
       }
 
-      // Gerar token seguro
-      const token = crypto.randomBytes(20).toString("hex");
-      const expiracao = new Date();
-      expiracao.setHours(expiracao.getHours() + 1); // Token expira em 1 hora
+      const user = await User.findOne({
+        where: { email },
+      });
 
-      // Salvar token e expiração no banco de dados
-      user.resetPasswordToken = token;
-      user.resetPasswordExpires = expiracao;
+      if (!user) {
+        return res.status(404).json({
+          error: "Usuário não encontrado.",
+        });
+      }
+
+      // Gera token de recuperação
+      const token = crypto.randomBytes(20).toString("hex");
+
+      const expiration = new Date();
+      expiration.setHours(expiration.getHours() + 1);
+
+      // Salva token e expiração
+      user.reset_password_token = token;
+      user.reset_password_expires = expiration;
+
       await user.save();
 
-      // Enviar o e-mail
+      // Envia e-mail
       await enviarEmailRecuperacao(user.email, token);
 
       return res.json({
         message: "E-mail de recuperação enviado com sucesso!",
       });
     } catch (error) {
-      console.error(error);
-      return res
-        .status(500)
-        .json({ error: "Erro interno ao processar recuperação de senha." });
+      console.error("Erro na recuperação:", error);
+
+      return res.status(500).json({
+        error: "Erro ao processar recuperação de senha.",
+      });
     }
   }
+
+  // ----------------------------------------
+  // CONCLUIR SETUP INICIAL
+  // ----------------------------------------
+
   async concluirSetup(req, res) {
     try {
       const user = await User.findByPk(req.userId);
@@ -277,13 +430,16 @@ class UserController {
       }
 
       user.setup_completed = true;
+
       await user.save();
 
       return res.json({
         message: "Setup concluído!",
-        setup_completed: user.setup_completed,
+        setup_completed: true,
       });
     } catch (error) {
+      console.error("Erro no setup:", error);
+
       return res.status(500).json({
         error: "Erro ao concluir setup.",
       });

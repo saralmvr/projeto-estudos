@@ -9,7 +9,7 @@ const SessoesDeEstudo = require("./sessoesdeestudo");
 const Tarefas = require("./tarefas");
 const Preferencia = require("./preferencia");
 const Evento = require("./evento");
-const Timer = require("./timer");
+const Timer = require("./Timer");
 
 const models = [
   User,
